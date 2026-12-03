@@ -9,7 +9,7 @@
 #include <strings.h>
 #include "config.h"
 
-// AI assistance (ChatGPT) was used to implement and test the initial cache simulation.
+// ChatGPT assisted with the development and testing of the cache simulation.
 // We only track tags and valid bits, not the actual data.
 typedef struct {
     uint32_t tag;
