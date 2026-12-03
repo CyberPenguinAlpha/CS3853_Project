@@ -10,11 +10,11 @@
 #include "config.h"
 
 // AI assistance (ChatGPT) was used to implement and test the initial cache simulation.
-// Only tags and validity are simulated; actual data and write policy are irrelevant.
+// We only track tags and valid bits, not the actual data.
 typedef struct {
     uint32_t tag;
     bool valid;
-    bool ever_populated; // Retained even when the line is invalidated.
+    bool ever_populated; // Stays true even after the block is invalidated.
 } CacheBlock;
 
 typedef struct {
@@ -32,7 +32,7 @@ typedef struct {
 
 typedef struct {
     CacheBlock *blocks;
-    unsigned int *next_way; // Round-robin replacement position for each row.
+    unsigned int *next_way; // Keeps track of which block to replace next in each row.
     size_t total_blocks;
     size_t rows;
     unsigned int ways;
@@ -60,7 +60,7 @@ static inline bool cache_init(CacheSim *cache, const SimConfig *config) {
     cache->total_blocks = (size_t)config->cache_size_kb * 1024 / cache->block_size;
     cache->rows = cache->total_blocks / cache->ways;
     cache->random_policy = strcasecmp(config->replacement_policy, "RND") == 0;
-    cache->random_state = 1U; // Fixed seed gives repeatable Random experiments.
+    cache->random_state = 1U; // Use the same starting seed so random tests can be repeated.
 
     uint64_t phys_bytes = (uint64_t)config->phys_memory_mb * 1024 * 1024;
     cache->overhead_bits = cache_log2(phys_bytes) - cache_log2(cache->rows)
@@ -84,7 +84,7 @@ static inline void cache_destroy(CacheSim *cache) {
     free(cache->next_way);
 }
 
-// A small deterministic PRNG avoids differences in rand() between platforms.
+// Generate random numbers that behave the same across different systems.
 static inline unsigned int cache_random_way(CacheSim *cache) {
     uint32_t x = cache->random_state;
     x ^= x << 13;
@@ -94,7 +94,7 @@ static inline unsigned int cache_random_way(CacheSim *cache) {
     return x % cache->ways;
 }
 
-// One access per distinct cache block touched by an instruction or data access.
+// Count each cache block touched as one cache access.
 static inline void cache_access_block(CacheSim *cache, uint64_t physical_address) {
     uint64_t block_number = physical_address / cache->block_size;
     size_t row = (size_t)(block_number % cache->rows);
@@ -103,7 +103,7 @@ static inline void cache_access_block(CacheSim *cache, uint64_t physical_address
     int free_way = -1;
     cache->stats.accesses++;
 
-    // Search all ways for a hit before considering an invalid way.
+    // Check every block in the row for a hit before looking for an empty block.
     for (unsigned int way = 0; way < cache->ways; way++) {
         if (set[way].valid && set[way].tag == tag) {
             cache->stats.hits++;
@@ -116,8 +116,8 @@ static inline void cache_access_block(CacheSim *cache, uint64_t physical_address
     }
 
     unsigned int target;
-    // Follow the assignment's miss definitions: invalid line = compulsory;
-    // a full row with no matching tag = conflict (including capacity effects).
+    // An available invalid block means a compulsory miss.
+    // A full row with no matching tag means a conflict miss.
     if (free_way >= 0) {
         cache->stats.compulsory_misses++;
         target = (unsigned int)free_way;
@@ -140,7 +140,7 @@ static inline void cache_access_block(CacheSim *cache, uint64_t physical_address
     cache->stats.cycles += cache->miss_cycles;
 }
 
-// Process a contiguous physical address range within one mapped page.
+// Access all cache blocks needed for a range of bytes within a page.
 static inline void cache_access_range(CacheSim *cache, uint64_t address, size_t bytes) {
     while (bytes > 0) {
         size_t chunk = cache->block_size - (size_t)(address % cache->block_size);
@@ -151,8 +151,8 @@ static inline void cache_access_range(CacheSim *cache, uint64_t address, size_t 
     }
 }
 
-// Before a physical page changes owners, invalidate every cached block of that
-// page. Iterate by block size, not by byte, and search only the relevant row.
+// Remove old cache entries before giving a physical page to another process.
+// Check one block at a time instead of checking every byte.
 static inline void cache_invalidate_page(CacheSim *cache, uint64_t physical_base,
                                          size_t page_size) {
     if (!cache) return;
@@ -178,8 +178,8 @@ static inline void print_milestone_3(const CacheSim *cache, long long page_fault
     double miss_rate = s->accesses ? 100.0 * misses / s->accesses : 0.0;
     double cpi = s->instructions ? (double)cycles / s->instructions : 0.0;
 
-    // Section 8 defines unused cache blocks as slots that were never populated.
-    // Do not subtract compulsory misses: invalidated slots can be filled again.
+    // Section 8 counts unused blocks as blocks that have never been filled.
+    // Do not use compulsory misses here because old blocks can be reused.
     size_t unused_blocks = cache->total_blocks - (size_t)s->populated_blocks;
     double bytes_per_block = cache->block_size + cache->overhead_bits / 8.0;
     double unused_kb = unused_blocks * bytes_per_block / 1024.0;

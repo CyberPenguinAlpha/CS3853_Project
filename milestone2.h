@@ -91,7 +91,7 @@ static inline int vm_access_address(
     long long victim = *next_victim_frame;
     *next_victim_frame = (*next_victim_frame + 1) % user_pages;
 
-    // Invalidate the old physical page in the cache before changing owners.
+    // Remove the old page's cache entries before reusing the page.
     cache_invalidate_page(cache, (uint64_t)(stats->system_pages + victim) * PAGE_SIZE_BYTES, PAGE_SIZE_BYTES);
 
     //  Clear the old page mapping before reusing the physical frame
@@ -112,8 +112,8 @@ static inline int vm_access_address(
     return pte->phys_page;
 }
 
-// Translate each page separately, then visit every cache block in its byte range.
-// Physical frames are stored relative to the user region, after the OS pages.
+// Translate each page and access all cache blocks needed.
+// User physical pages start after the pages reserved for the operating system.
 static inline void vm_access_range(
     int proc_id, uint32_t vaddr, size_t bytes,
     PageTableEntry page_tables[MAX_TRACE_FILES][PAGE_TABLE_SIZE],
@@ -257,7 +257,7 @@ static inline bool run_milestone_2(const SimConfig *config) {
         active_count++;
     }
 
-    // Cache simulation is enabled by default; -m 2 retains the original VM-only run.
+    // Run the cache simulation by default. Use -m 2 to run without the cache.
     CacheSim cache_storage;
     CacheSim *cache = NULL;
     if (config->max_milestone >= 3) {
@@ -282,12 +282,12 @@ static inline bool run_milestone_2(const SimConfig *config) {
             int instructions_processed = 0;
             while (config->time_slice == -1 || instructions_processed < config->time_slice) {
                 if (read_next_instruction(fps[i], &instr)) {
-                    // Fetch the actual number of instruction bytes; data accesses are four bytes.
+                    // Instructions use their actual length. Data accesses always use 4 bytes.
                     size_t instruction_bytes = instr.length > 0 ? (size_t)instr.length : 0;
                     if (cache) {
                         cache->stats.instructions++;
                         cache->stats.instruction_bytes += instruction_bytes;
-                        cache->stats.cycles += 2; // Instruction execution
+                        cache->stats.cycles += 2; // Cycles needed to execute an instruction
                     }
                     vm_access_range(i, instr.eip, instruction_bytes, page_tables, phys_frames,
                                     stats.user_pages, &free_page_count, &next_victim_frame, &stats, cache);
@@ -295,7 +295,7 @@ static inline bool run_milestone_2(const SimConfig *config) {
                     if (instr.dstM_valid) {
                         if (cache) {
                             cache->stats.src_dst_bytes += 4;
-                            cache->stats.cycles++; // Effective address calculation
+                            cache->stats.cycles++; // Cycle needed to calculate the memory address
                         }
                         vm_access_range(i, instr.dstM, 4, page_tables, phys_frames,
                                         stats.user_pages, &free_page_count, &next_victim_frame, &stats, cache);
@@ -304,7 +304,7 @@ static inline bool run_milestone_2(const SimConfig *config) {
                     if (instr.srcM_valid) {
                         if (cache) {
                             cache->stats.src_dst_bytes += 4;
-                            cache->stats.cycles++; // Effective address calculation
+                            cache->stats.cycles++; // Cycle needed to calculate the memory address
                         }
                         vm_access_range(i, instr.srcM, 4, page_tables, phys_frames,
                                         stats.user_pages, &free_page_count, &next_victim_frame, &stats, cache);
