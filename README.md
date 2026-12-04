@@ -46,3 +46,21 @@ Throughout the simulation, the program tracks cache hits and misses, calculates 
 Throughout the development of our simulator, we compared our results against those of the instructor-provided executable to verify the accuracy of our implementation. We also performed regression testing to ensure that the functionality added in each milestone did not negatively affect the functionality of previous milestones.
 
 Following the instructor's Experiment Guidelines, we automated our simulations to test different cache configurations across all five provided analysis trace files. We also conducted additional experiments to better understand how physical memory availability and instruction time slices affect page faults and overall performance.
+
+### Experimental Results
+
+We conducted 600 cache simulations and 24 physical memory simulations using both our simulator and the instructor-provided executable, resulting in a combined total of 1,248 simulations. When comparing the results, we found that all comparisons involving total cache hits, total cache misses, and CPI fell within a 5% margin of difference.
+
+Based on our experimental results, we recommend the following configurations:
+
+- Cache Size: 64 KB
+- Block Size: 16 bytes
+- Associativity: 16-way
+- Replacement Policy: Round Robin
+- Physical Memory: 512 MB
+
+Our recommended cache configuration achieved an average hit rate of 96.86% and an average CPI of 4.484 at an implementation cost of $5.04 per chip, with only 0.55% of the cache remaining unused on average.
+
+Our physical memory experiments also demonstrated that 512 MB was sufficient to eliminate page faults across all tested instruction time slices, even when 99% of physical memory was reserved for the operating system.
+
+One of our biggest takeaways from these experiments was that larger cache sizes and higher cache hit rates do not necessarily justify their additional implementation costs or guarantee better overall performance. Our recommendations were therefore based on finding a balance between performance, cost, and memory utilization.
