@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <unistd.h>
 #include <getopt.h>
+#include <math.h>
 
 #define MAX_TRACE_FILES 3
 #define TEAM_NUMBER "12"
@@ -41,7 +42,7 @@ static inline bool is_power_of_two(int x) {
 static inline bool parse_arguments(int argc, char *argv[], SimConfig *config) {
     int opt;
     memset(config, 0, sizeof(SimConfig));
-    config->max_milestone = 1;
+    config->max_milestone = 3;
 
     while ((opt = getopt(argc, argv, "s:b:a:r:p:u:n:f:m:")) != -1) {
         switch (opt) {
@@ -101,7 +102,7 @@ static inline bool parse_arguments(int argc, char *argv[], SimConfig *config) {
         fprintf(stderr, "Error: Physical memory (-p) must be a power of 2 between 128 and 4096 MB.\n");
         return false;
     }
-    if (config->os_mem_percent < 0.0 || config->os_mem_percent > 100.0) {
+    if (!isfinite(config->os_mem_percent) || config->os_mem_percent < 0.0 || config->os_mem_percent > 100.0) {
         fprintf(stderr, "Error: OS memory percent (-u) must be between 0 and 100.\n");
         return false;
     }
@@ -109,6 +110,15 @@ static inline bool parse_arguments(int argc, char *argv[], SimConfig *config) {
     // Time slice must be positive, or -1 for MAX
     if (config->time_slice != -1 && config->time_slice < 1) {
         fprintf(stderr, "Error: Time slice (-n) must be positive or -1 for MAX.\n");
+        return false;
+    }
+
+    if (config->max_milestone < 1 || config->max_milestone > 3) {
+        fprintf(stderr, "Error: Milestone (-m) must be 1, 2, or 3.\n");
+        return false;
+    }
+    if ((long long)config->cache_size_kb >= (long long)config->phys_memory_mb * 1024LL) {
+        fprintf(stderr, "Error: Cache size must be smaller than physical memory.\n");
         return false;
     }
 

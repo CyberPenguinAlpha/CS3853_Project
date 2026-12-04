@@ -12,7 +12,7 @@ int main(int argc, char *argv[]) {
 
     run_milestone_1(&config);
 
-	if (!run_milestone_2(&config)) {
+    if (config.max_milestone >= 2 && !run_milestone_2(&config)) {
         return EXIT_FAILURE;
     }
 

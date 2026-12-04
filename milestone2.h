@@ -9,6 +9,7 @@
 #include "config.h"
 #include "trace_parse.h"
 #include "file_search.h"
+#include "milestone3.h"
 
 #define PAGE_TABLE_SIZE 524288 // Fixed 512K entries for 31-bit user virtual space
 #define PAGE_SIZE_BYTES 4096   // 4K pages
@@ -36,7 +37,7 @@ typedef struct {
     int pte_size_bits;
 } VMStats;
 
-static inline void vm_access_address(
+static inline int vm_access_address(
     int proc_id,
     uint32_t vaddr,
     PageTableEntry page_tables[MAX_TRACE_FILES][PAGE_TABLE_SIZE],
@@ -44,7 +45,8 @@ static inline void vm_access_address(
     long long user_pages,
     long long *free_page_count,
     long long *next_victim_frame,
-    VMStats *stats
+    VMStats *stats,
+    CacheSim *cache
 ) {
     uint32_t vpn = (vaddr & 0x7FFFFFFFU) >> 12; //mask of all but lower 31, then shift to drop the offset, left with index
     stats->virtual_pages_mapped++;
@@ -55,7 +57,7 @@ static inline void vm_access_address(
     // If the page is already in memory, no new mapping is needed
     if (pte->valid) {
         stats->page_table_hits++;
-        return;
+        return pte->phys_page;
     }
 
     // Counting each unique virtual page only once 
@@ -77,7 +79,7 @@ static inline void vm_access_address(
 
                 (*free_page_count)--;
                 stats->pages_from_free++;
-                return;
+                return pte->phys_page;
             }
         }
     }
@@ -88,6 +90,9 @@ static inline void vm_access_address(
     // Selecting next physical frame to be replaced
     long long victim = *next_victim_frame;
     *next_victim_frame = (*next_victim_frame + 1) % user_pages;
+
+    // Remove the old page's cache entries before reusing the page.
+    cache_invalidate_page(cache, (uint64_t)(stats->system_pages + victim) * PAGE_SIZE_BYTES, PAGE_SIZE_BYTES);
 
     //  Clear the old page mapping before reusing the physical frame
     int old_proc = phys_frames[victim].owner_proc;
@@ -104,6 +109,36 @@ static inline void vm_access_address(
 
     pte->valid = true;
     pte->phys_page = (int)victim;
+    return pte->phys_page;
+}
+
+// Translate each page and access all cache blocks needed.
+// User physical pages start after the pages reserved for the operating system.
+static inline void vm_access_range(
+    int proc_id, uint32_t vaddr, size_t bytes,
+    PageTableEntry page_tables[MAX_TRACE_FILES][PAGE_TABLE_SIZE],
+    PhysPageFrame *phys_frames, long long user_pages,
+    long long *free_page_count, long long *next_victim_frame,
+    VMStats *stats, CacheSim *cache
+) {
+    if (!cache) {
+        vm_access_address(proc_id, vaddr, page_tables, phys_frames,
+                          user_pages, free_page_count, next_victim_frame, stats, NULL);
+        return;
+    }
+    cache->stats.addresses++;
+    while (bytes > 0) {
+        size_t offset = vaddr & (PAGE_SIZE_BYTES - 1U);
+        size_t chunk = PAGE_SIZE_BYTES - offset;
+        if (chunk > bytes) chunk = bytes;
+        int frame = vm_access_address(proc_id, vaddr, page_tables, phys_frames,
+                                      user_pages, free_page_count, next_victim_frame,
+                                      stats, cache);
+        uint64_t physical = (uint64_t)(stats->system_pages + frame) * PAGE_SIZE_BYTES + offset;
+        cache_access_range(cache, physical, chunk);
+        vaddr += (uint32_t)chunk;
+        bytes -= chunk;
+    }
 }
 
 // Free physical pages when a process finishes.
@@ -112,10 +147,13 @@ static inline void vm_free_process_pages(
     PageTableEntry page_tables[MAX_TRACE_FILES][PAGE_TABLE_SIZE],
     PhysPageFrame *phys_frames,
     long long user_pages,
-    long long *free_page_count
+    long long *free_page_count,
+    long long system_pages,
+    CacheSim *cache
 ) {
     for (long long p = 0; p < user_pages; p++) {
         if (phys_frames[p].in_use && phys_frames[p].owner_proc == proc_id) {
+            cache_invalidate_page(cache, (uint64_t)(system_pages + p) * PAGE_SIZE_BYTES, PAGE_SIZE_BYTES);
             uint32_t vpn = phys_frames[p].owner_vpn;
             page_tables[proc_id][vpn].valid = false;
             page_tables[proc_id][vpn].phys_page = -1;
@@ -142,7 +180,7 @@ static inline void print_milestone_2(const SimConfig *config, const VMStats *sta
     printf("------------------------------\n");
     for (int i = 0; i < config->trace_file_count; i++) {
         double pct_used = ((double)stats->used_pte_count[i] / (double)PAGE_TABLE_SIZE) * 100.0;
-        
+
         // Calculate the memory occupied by unused page table entries
         long long wasted_bytes = ((PAGE_TABLE_SIZE - stats->used_pte_count[i]) * (long long)stats->pte_size_bits) / 8LL;
 
@@ -193,7 +231,7 @@ static inline bool run_milestone_2(const SimConfig *config) {
         // 2. If it fails, search all subdirectories recursively using file_search.h
         if (!fps[i]) {
             char resolved_path[1024];
-            
+
             // Extract just the filename/basename in case a path was provided
             const char *basename = strrchr(config->trace_files[i], '/');
             if (!basename) {
@@ -219,6 +257,19 @@ static inline bool run_milestone_2(const SimConfig *config) {
         active_count++;
     }
 
+    // Run the cache simulation by default. Use -m 2 to run without the cache.
+    CacheSim cache_storage;
+    CacheSim *cache = NULL;
+    if (config->max_milestone >= 3) {
+        if (!cache_init(&cache_storage, config)) {
+            for (int i = 0; i < config->trace_file_count; i++) fclose(fps[i]);
+            free(page_tables);
+            free(phys_frames);
+            return false;
+        }
+        cache = &cache_storage;
+    }
+
     long long free_page_count = stats.user_pages;
     long long next_victim_frame = 0;
     TraceInstruction instr;
@@ -231,22 +282,38 @@ static inline bool run_milestone_2(const SimConfig *config) {
             int instructions_processed = 0;
             while (config->time_slice == -1 || instructions_processed < config->time_slice) {
                 if (read_next_instruction(fps[i], &instr)) {
-                    vm_access_address(i, instr.eip, page_tables, phys_frames,
-                                      stats.user_pages, &free_page_count, &next_victim_frame, &stats);
+                    // Instructions use their actual length. Data accesses always use 4 bytes.
+                    size_t instruction_bytes = instr.length > 0 ? (size_t)instr.length : 0;
+                    if (cache) {
+                        cache->stats.instructions++;
+                        cache->stats.instruction_bytes += instruction_bytes;
+                        cache->stats.cycles += 2; // Cycles needed to execute an instruction
+                    }
+                    vm_access_range(i, instr.eip, instruction_bytes, page_tables, phys_frames,
+                                    stats.user_pages, &free_page_count, &next_victim_frame, &stats, cache);
 
                     if (instr.dstM_valid) {
-                        vm_access_address(i, instr.dstM, page_tables, phys_frames,
-                                          stats.user_pages, &free_page_count, &next_victim_frame, &stats);
+                        if (cache) {
+                            cache->stats.src_dst_bytes += 4;
+                            cache->stats.cycles++; // Cycle needed to calculate the memory address
+                        }
+                        vm_access_range(i, instr.dstM, 4, page_tables, phys_frames,
+                                        stats.user_pages, &free_page_count, &next_victim_frame, &stats, cache);
                     }
 
                     if (instr.srcM_valid) {
-                        vm_access_address(i, instr.srcM, page_tables, phys_frames,
-                                          stats.user_pages, &free_page_count, &next_victim_frame, &stats);
+                        if (cache) {
+                            cache->stats.src_dst_bytes += 4;
+                            cache->stats.cycles++; // Cycle needed to calculate the memory address
+                        }
+                        vm_access_range(i, instr.srcM, 4, page_tables, phys_frames,
+                                        stats.user_pages, &free_page_count, &next_victim_frame, &stats, cache);
                     }
 
                     instructions_processed++;
                 } else {
-                    vm_free_process_pages(i, page_tables, phys_frames, stats.user_pages, &free_page_count);
+                    vm_free_process_pages(i, page_tables, phys_frames, stats.user_pages, &free_page_count,
+                                          stats.system_pages, cache);
                     fclose(fps[i]);
                     fps[i] = NULL;
                     active[i] = false;
@@ -258,6 +325,10 @@ static inline bool run_milestone_2(const SimConfig *config) {
     }
 
     print_milestone_2(config, &stats);
+    if (cache) {
+        print_milestone_3(cache, stats.total_page_faults);
+        cache_destroy(cache);
+    }
 
     free(page_tables);
     free(phys_frames);
